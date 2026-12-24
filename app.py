@@ -1,10 +1,11 @@
+import math
 import sys
 import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from PySide6.QtCore import QPoint, QRect, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import (
     QColor,
     QFontDatabase,
@@ -14,6 +15,7 @@ from PySide6.QtGui import (
     QPainter,
     QShortcut,
 )
+from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
@@ -34,7 +36,7 @@ from PySide6.QtWidgets import (
 
 from engine import ASSETS, COLORS, PRESETS, RAMPS, Source, render
 from gallery import Gallery, icon
-from giphy import Gif, download
+from giphy import Gif, download, looks_like_link
 from output import save
 
 GREEN = "#c1fc6b"
@@ -123,22 +125,90 @@ class Stage(QWidget):
         self.setMinimumSize(250, 160)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
 
+        self.immersive = False
+        self.zoom = 1.0
+        self.offset = QPointF()
+        self.notice = QLabel(self)
+        self.notice.setStyleSheet(
+            "background:#171719;color:#eeeeef;padding:6px 12px;border-radius:6px;"
+        )
+        self.notice.hide()
+        self.hide_timer = QTimer(self, singleShot=True)
+        self.hide_timer.timeout.connect(self.hide_notice)
+        self.setMouseTracking(True)
+
+    def hide_notice(self):
+        self.notice.hide()
+        if self.immersive:
+            self.setCursor(Qt.BlankCursor)
+
+    def mouseMoveEvent(self, event):
+        if self.immersive:
+            self.setCursor(Qt.ArrowCursor)
+            self.hide_timer.start(1000)
+        super().mouseMoveEvent(event)
+
+    def show_notice(self, text):
+        self.notice.setText(text)
+        self.notice.adjustSize()
+        self.notice.move(
+            (self.width() - self.notice.width()) // 2,
+            self.height() - self.notice.height() - 32,
+        )
+        self.notice.show()
+        self.hide_timer.start(1000)
+
+    def reset_zoom(self):
+        self.zoom = 1.0
+        self.offset = QPointF()
+        self.hide_notice()
+        self.update()
+
+    def frame_rect(self):
+        w, h = self.width(), self.height()
+        mode = Qt.KeepAspectRatioByExpanding if self.immersive else Qt.KeepAspectRatio
+        base = self.frame.size().scaled(w, h, mode)
+        scale = self.zoom if self.immersive else 1.0
+        width, height = base.width() * scale, base.height() * scale
+
+        def start(view, span, offset):
+            limit = max(0, (span - view) / 2)
+            return (view - span) / 2 + max(-limit, min(limit, offset))
+
+        return QRectF(
+            start(w, width, self.offset.x()),
+            start(h, height, self.offset.y()),
+            width,
+            height,
+        )
+
+    def wheelEvent(self, event):
+        if not (
+            self.immersive and self.frame and event.modifiers() & Qt.ControlModifier
+        ):
+            return super().wheelEvent(event)
+        event.accept()
+        steps = (event.angleDelta().y() or event.pixelDelta().y()) / 120
+        if not steps:
+            return
+        before = self.frame_rect()
+        old = self.zoom
+        self.zoom = max(0.1, min(8, old * math.pow(1.15, max(-32, min(steps, 32)))))
+        # Scale the distance from the pointer to the image center, then clamp at the edges.
+        anchor = event.position()
+        center = QRectF(self.rect()).center()
+        self.offset = anchor + (before.center() - anchor) * (self.zoom / old) - center
+        self.offset = self.frame_rect().center() - center
+        self.setCursor(Qt.ArrowCursor)
+        self.show_notice(f"{self.zoom:.0%}")
+        self.update()
+
     def paintEvent(self, e):
         p = QPainter(self)
-        w, h = self.width(), self.height()
         p.fillRect(self.rect(), QColor("#07080a"))
         if self.frame:
-            mode = (
-                Qt.KeepAspectRatioByExpanding if self.immersive else Qt.KeepAspectRatio
-            )
-            size = self.frame.size().scaled(w, h, mode)
             p.setRenderHint(QPainter.SmoothPixmapTransform)
-            p.drawImage(
-                QRect(QPoint((w - size.width()) // 2, (h - size.height()) // 2), size),
-                self.frame,
-            )
-
-    immersive = False
+            p.drawImage(self.frame_rect(), self.frame)
 
 
 def preview(src, t, settings, original):
@@ -218,7 +288,21 @@ class Studio(QWidget):
         self.rewind = button(
             "", lambda: self.scrub(0), tip="В начало", symbol="skip-back"
         )
-        row(transport, self.rewind, self.play, self.seek, self.timer_label)
+        self.sound = button(
+            "", self.toggle_sound, tip="Включить звук · M", symbol="volume-x"
+        )
+        self.sound.hide()
+        self.player = QMediaPlayer(self)
+        self.output = QAudioOutput(self)
+        self.player.setAudioOutput(self.output)
+        self.player.setLoops(QMediaPlayer.Infinite)
+        self.player.mediaStatusChanged.connect(self.audio_status)
+        self.player.errorOccurred.connect(self.audio_failed)
+        self.sound_on = False
+        self.audio_ready = False
+        self.seek.sliderPressed.connect(self.player.pause)
+        self.seek.sliderReleased.connect(self.sync_audio)
+        row(transport, self.rewind, self.play, self.sound, self.seek, self.timer_label)
         canvas.addWidget(self.transport)
         self.side = QFrame()
         self.side.setFixedWidth(280)
@@ -327,6 +411,8 @@ class Studio(QWidget):
         self.update_scale()
         for key, fn in [
             ("Space", self.toggle),
+            ("M", self.toggle_sound),
+            ("Ctrl+0", self.stage.reset_zoom),
             ("F11", self.zen),
             ("Ctrl+G", self.giphy),
             ("F", self.zen),
@@ -403,6 +489,7 @@ class Studio(QWidget):
     def zen(self):
         entering = not self.stage.immersive
         self.stage.immersive = entering
+        self.stage.reset_zoom()
         if entering:
             self.restore_window = not self.isFullScreen()
             self.showFullScreen()
@@ -421,8 +508,60 @@ class Studio(QWidget):
         else:
             self.close()
 
+    def set_sound(self, enabled):
+        self.sound_on = enabled
+        self.sound.setIcon(icon("volume-2" if enabled else "volume-x"))
+        tip = "Выключить звук · M" if enabled else "Включить звук · M"
+        self.sound.setToolTip(tip)
+        self.sound.setAccessibleName(tip)
+        if not enabled:
+            self.player.pause()
+
+    def toggle_sound(self):
+        if self.sound.isHidden():
+            if self.stage.immersive:
+                self.stage.show_notice("Нет аудиодорожки")
+            return
+        self.set_sound(not self.sound_on)
+        if self.stage.immersive:
+            self.stage.show_notice("Звук включён" if self.sound_on else "Звук выключен")
+        if self.sound_on and self.player.error() != QMediaPlayer.NoError:
+            self.player.setSource(QUrl())
+        if self.sound_on and self.player.source().isEmpty():
+            self.player.setSource(QUrl.fromLocalFile(str(self.src.path.resolve())))
+        else:
+            self.sync_audio()
+
+    def audio_failed(self, *args):
+        self.set_sound(False)
+        self.audio_ready = False
+        self.status.setText("Не удалось воспроизвести звук")
+        if self.stage.immersive:
+            self.stage.show_notice(self.status.text())
+
+    def audio_status(self, status):
+        if status == QMediaPlayer.LoadedMedia and not self.audio_ready:
+            self.audio_ready = True
+            self.player.setActiveVideoTrack(-1)
+            self.sync_audio()
+
+    def sync_audio(self):
+        if (
+            not self.sound_on
+            or not self.audio_ready
+            or self.seek.isSliderDown()
+            or self.pending
+        ):
+            return
+        self.player.setPosition(round(self.position * 1000))
+        if self.playing:
+            self.player.play()
+        else:
+            self.player.pause()
+
     def toggle(self):
         self.playing = not self.playing
+        self.sync_audio()
         self.play.setIcon(icon("pause" if self.playing else "play"))
         self.play.setToolTip("Пауза" if self.playing else "Воспроизвести")
 
@@ -430,6 +569,7 @@ class Studio(QWidget):
         self.position = min(
             n / 10000 * self.src.duration, max(0, self.src.duration - 0.001)
         )
+        self.sync_audio()
         self.refresh()
 
     def refresh(self):
@@ -448,9 +588,13 @@ class Studio(QWidget):
                     callback(future.result())
                 except Exception as e:
                     QMessageBox.warning(self, "ASCII-IT", str(e)[:400])
+                self.sync_audio()
             return
         if self.playing and not self.seek.isSliderDown():
-            self.position = (self.position + elapsed) % self.src.duration
+            if self.sound_on and self.audio_ready and self.player.isPlaying():
+                self.position = (self.player.position() / 1000) % self.src.duration
+            else:
+                self.position = (self.position + elapsed) % self.src.duration
         if self.job:
             if not self.job.done():
                 return
@@ -483,6 +627,7 @@ class Studio(QWidget):
     def run_job(self, title, work, callback, export=False):
         if self.pending:
             return
+        self.player.pause()
         dialog = QProgressDialog(title, "Отмена", 0, 100 if export else 0, self)
         dialog.setWindowModality(Qt.WindowModal)
         dialog.setMinimumWidth(360)
@@ -509,6 +654,11 @@ class Studio(QWidget):
         def opened(source):
             self.job = None
             self.src.close()
+            self.set_sound(False)
+            self.audio_ready = False
+            self.player.setSource(QUrl())
+            self.sound.setVisible(bool(source.video and source.meta.get("audio_codec")))
+            self.stage.reset_zoom()
             self.src = source
             self.position = 0
             self.title.setText(
@@ -530,10 +680,11 @@ class Studio(QWidget):
 
     def paste(self):
         text = QApplication.clipboard().text().strip()
-        if text.startswith("https://"):
+        if looks_like_link(text):
             self.load(text)
 
     def giphy(self):
+        self.player.pause()
         dialog = Gallery(self)
         self.timer.stop()
         try:
@@ -543,6 +694,7 @@ class Studio(QWidget):
             dialog.deleteLater()
             self.clock = time.monotonic()
             self.timer.start()
+            self.sync_audio()
 
     def dragEnterEvent(self, e):
         if e.mimeData().hasUrls():
@@ -595,6 +747,7 @@ class Studio(QWidget):
     def closeEvent(self, event):
         self.timer.stop()
         self.cancelled = True
+        self.player.stop()
         self.pool.shutdown(wait=True, cancel_futures=True)
         self.src.close()
         self.temp.cleanup()

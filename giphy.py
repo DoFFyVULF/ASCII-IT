@@ -49,13 +49,32 @@ def fetch(url, mb=4):
     return data
 
 
+def looks_like_link(text):
+    return bool(
+        re.match(
+            r"(?i)^(?:https?://|(?:[a-z0-9]+\.)?giphy\.com/|gph\.is/)", text.strip()
+        )
+    )
+
+
+def normalize(link):
+    link = link.strip()
+    if "://" not in link:
+        link = "https://" + link
+    if link.lower().startswith("http://"):
+        link = "https://" + link[7:]
+    return link
+
+
 def media_url(link):
-    url = validate(link.strip())
+    url = validate(normalize(link))
     parts = url.path.strip("/").split("/")
     if parts[0] in ("gifs", "stickers") and len(parts) == 2:
         code = parts[-1].split("-")[-1]
     elif parts[0] == "media" and len(parts) >= 3:
         code = parts[-2]
+    elif len(parts) == 1 and url.hostname == "i.giphy.com":
+        code = parts[0].split(".")[0]
     elif parts[0] == "embed" and len(parts) == 2:
         code = parts[-1]
     else:
@@ -66,7 +85,16 @@ def media_url(link):
 
 
 def download(link, folder):
-    url = link.url if isinstance(link, Gif) else media_url(link)
+    if isinstance(link, Gif):
+        url = link.url
+    else:
+        link = normalize(link)
+        if re.fullmatch(r"https://gph\.is/(?:g/)?[a-zA-Z0-9]+(?:\?[^\s]*)?", link):
+            with urllib.request.build_opener(Redirect).open(
+                link, timeout=12
+            ) as response:
+                link = response.geturl()
+        url = media_url(link)
     data = fetch(url, 40)
     if not data.startswith((b"GIF87a", b"GIF89a")):
         raise ValueError("GIF недоступна")

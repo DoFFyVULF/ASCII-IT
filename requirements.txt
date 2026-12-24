@@ -3,3 +3,4 @@ numpy==2.4.6
 pillow==13.0.0
 PySide6-Essentials==6.12.1
 pyinstaller==6.21.0
+PySide6-Addons==6.12.1

@@ -5,7 +5,7 @@ from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
 from engine import RAMPS, atlas
-from giphy import PAGE, public_results, search, validate
+from giphy import PAGE, looks_like_link, media_url, public_results, search, validate
 
 
 class GalleryTests(unittest.TestCase):
@@ -53,6 +53,22 @@ class GalleryTests(unittest.TestCase):
             self.assertEqual(params["q"], ["a & b"])
             self.assertEqual(len(results), 1)
             self.assertEqual(total, 11)
+
+    def test_link_or_query(self):
+        self.assertFalse(looks_like_link("formula 1"))
+        for link in [
+            "giphy.com/gifs/very-long-name-3ohc0Sm6Sg84NphJCM?utm_source=clipboard",
+            "https://media3.giphy.com/media/v1.abc/3ohc0Sm6Sg84NphJCM/200w.webp",
+            "https://i.giphy.com/3ohc0Sm6Sg84NphJCM.gif",
+            "https://giphy.com/embed/3ohc0Sm6Sg84NphJCM",
+        ]:
+            self.assertTrue(looks_like_link(link))
+            self.assertEqual(
+                media_url(link),
+                "https://media.giphy.com/media/3ohc0Sm6Sg84NphJCM/giphy.gif",
+            )
+        with self.assertRaises(ValueError):
+            media_url("https://giphy.com.example.org/gifs/abcd")
 
     def test_external_media(self):
         for url in (

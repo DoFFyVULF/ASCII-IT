@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
 )
 
 from engine import ASSETS
-from giphy import PAGE, fetch, search
+from giphy import PAGE, fetch, looks_like_link, search
 
 
 def icon(name):
@@ -77,8 +77,8 @@ class Gallery(QDialog):
         top = QHBoxLayout()
         outer.addLayout(top)
         self.edit = QLineEdit()
-        self.edit.setPlaceholderText("Поиск GIF")
-        self.edit.setMaxLength(50)
+        self.edit.setPlaceholderText("Поиск GIF или ссылка GIPHY")
+        self.edit.setMaxLength(4096)
         self.edit.addAction(icon("search"), QLineEdit.LeadingPosition)
         self.edit.returnPressed.connect(self.start)
         top.addWidget(self.edit)
@@ -97,7 +97,13 @@ class Gallery(QDialog):
             layout.addWidget(b)
             return b
 
-        control(top, "Найти", self.start).setObjectName("primary")
+        self.submit = control(top, "Найти", self.start)
+        self.submit.setObjectName("primary")
+        self.edit.textChanged.connect(
+            lambda text: self.submit.setText(
+                "Открыть" if looks_like_link(text) else "Найти"
+            )
+        )
         control(top, "Закрыть", self.reject, "x")
         self.grid = QGridLayout()
         self.grid.setSpacing(8)
@@ -126,6 +132,12 @@ class Gallery(QDialog):
 
     def start(self):
         self.query = self.edit.text().strip()
+        if looks_like_link(self.query):
+            self.choose(self.query)
+            return
+        if len(self.query) > 50:
+            self.message.setText("Запрос до 50 символов")
+            return
         self.items = []
         self.total = 0
         self.show_page(0)
