@@ -27,6 +27,14 @@ Builds are unsigned. English is the default. Choose **Settings → Language → 
 
 Local files are processed on your device. Link imports contact the selected service, use temporary files and accept GIFs up to 40 MiB. Search for GIFs on the provider's site and paste individual links into ASCII-IT.
 
+## Ultra HD
+
+Enable **Ultra HD · 4K** at the top of Settings. The button applies to preview and export. Start with 384 columns, reduce the count for larger, more readable characters, or increase it to show finer details. The maximum is 640 columns for 16∶9 and 360 for 9∶16.
+
+- MP4, PNG and GIF use a 3840 × 2160 canvas for landscape and square media or 2160 × 3840 for portraits. The full frame fits without stretching. Unused space stays dark. TXT uses the selected character grid.
+- Playback uses a lighter preview. Pause for full detail and zoom in to inspect the glyphs. The app renders each glyph at the final pixel size on export. Video sampling is limited to 1280 pixels on the longest side before conversion to the character grid.
+- MP4 uses BT.709 color and supports the original audio. Choose PNG for a lossless still. GIF has a 256-color palette per frame and can get very large at 4K.
+
 ## Sound and export
 
 Videos open muted. Click the speaker or move the adjacent volume slider to listen. The slider changes app playback from 0 to 100%. Muting and playback volume have no effect on the exported track.
