@@ -4,10 +4,9 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from PySide6.QtCore import QPoint, QRect, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QPoint, QRect, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QColor,
-    QDesktopServices,
     QFontDatabase,
     QIcon,
     QImage,
@@ -18,7 +17,6 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
-    QDialog,
     QFileDialog,
     QFrame,
     QHBoxLayout,
@@ -34,19 +32,26 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from engine import ASSETS, COLORS, RAMPS, Source, render
-from giphy import download
+from engine import ASSETS, COLORS, PRESETS, RAMPS, Source, render
+from gallery import Gallery, icon
+from giphy import Gif, download
 from output import save
 
 GREEN = "#c1fc6b"
 
 
-def button(title, action, name="", tip=""):
+def button(title, action, name="flat", tip="", symbol=None):
     b = QPushButton(title)
     b.setObjectName(name)
     b.setToolTip(tip)
     b.setCursor(Qt.PointingHandCursor)
-    b.setFocusPolicy(Qt.NoFocus)
+    b.setFocusPolicy(Qt.TabFocus)
+    if symbol:
+        b.setIcon(icon(symbol))
+        b.setIconSize(QSize(16, 16))
+        b.setAccessibleName(title or tip)
+    if not title:
+        b.setFixedSize(32, 32)
     b.clicked.connect(action)
     return b
 
@@ -60,7 +65,7 @@ def label(text, name=""):
 
 def row(layout, *items):
     line = QHBoxLayout()
-    line.setSpacing(9)
+    line.setSpacing(8)
     layout.addLayout(line)
     for x in items:
         if x is None:
@@ -70,20 +75,19 @@ def row(layout, *items):
     return line
 
 
-def panel(layout, pad=18):
-    p = QFrame()
-    p.setObjectName("panel")
-    box = QVBoxLayout(p)
-    box.setContentsMargins(pad, pad, pad, pad)
-    box.setSpacing(12)
-    layout.addWidget(p)
-    return box
+def bar(height, name):
+    widget = QFrame()
+    widget.setObjectName(name)
+    widget.setFixedHeight(height)
+    layout = QVBoxLayout(widget)
+    layout.setContentsMargins(16, 0, 16, 0)
+    return widget, layout
 
 
 class Logo(QWidget):
     def __init__(self):
         super().__init__()
-        self.setFixedSize(184, 36)
+        self.setFixedSize(144, 28)
 
     def paintEvent(self, event):
         p = QPainter(self)
@@ -103,10 +107,10 @@ class Logo(QWidget):
                 for x in range(5):
                     if b & (16 >> x):
                         p.fillRect(
-                            i * 23 + x * 4,
-                            4 + y * 4,
-                            4,
+                            i * 18 + x * 3,
+                            4 + y * 3,
                             3,
+                            2,
                             QColor(GREEN if i >= 5 else "#f7f7ff"),
                         )
 
@@ -123,22 +127,18 @@ class Stage(QWidget):
         p = QPainter(self)
         w, h = self.width(), self.height()
         p.fillRect(self.rect(), QColor("#07080a"))
-        p.setPen(QColor("#282934"))
-        for x in range(10, w, 20):
-            for y in range(10, h, 20):
-                p.drawPoint(x, y)
         if self.frame:
-            size = self.frame.size().scaled(w - 34, h - 34, Qt.KeepAspectRatio)
+            mode = (
+                Qt.KeepAspectRatioByExpanding if self.immersive else Qt.KeepAspectRatio
+            )
+            size = self.frame.size().scaled(w, h, mode)
             p.setRenderHint(QPainter.SmoothPixmapTransform)
             p.drawImage(
                 QRect(QPoint((w - size.width()) // 2, (h - size.height()) // 2), size),
                 self.frame,
             )
-        p.setPen(QColor("#727480"))
-        for x, dx in [(14, 12), (w - 14, -12)]:
-            for y, dy in [(14, 12), (h - 14, -12)]:
-                p.drawLine(x, y, x + dx, y)
-                p.drawLine(x, y, x, y + dy)
+
+    immersive = False
 
 
 def preview(src, t, settings, original):
@@ -169,51 +169,70 @@ class Studio(QWidget):
         self.playing = True
         self.clock = time.monotonic()
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(24, 18, 24, 12)
-        outer.setSpacing(16)
-        self.head = QWidget()
-        top = QHBoxLayout(self.head)
-        top.setContentsMargins(0, 0, 0, 0)
-        top.setSpacing(10)
-        for obj in [
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        self.setFocusPolicy(Qt.StrongFocus)
+        self.setFocus()
+        self.head, top = bar(64, "header")
+        self.window_mode = button("", self.full, tip="Оконный режим", symbol="minimize")
+        row(
+            top,
             Logo(),
             None,
-            button("+  Открыть", self.pick, tip="Ctrl+O  /  Перетащите файл в окно"),
-            button("GIPHY ↗", self.giphy),
-            button("↓  Экспорт", self.export, "primary", "Ctrl+S"),
-            button(" — ", self.showMinimized, "flat", "Свернуть"),
-            button(" □ ", self.full, "flat", "F11"),
-            button(" × ", self.close, "flat", "Закрыть"),
-        ]:
-            top.addWidget(obj) if obj else top.addStretch()
+            button("Открыть", self.pick, tip="Ctrl+O", symbol="folder-open"),
+            button("GIPHY", self.giphy, tip="Поиск GIF  ·  Ctrl+G", symbol="search"),
+            button("Экспорт", self.export, "primary", "Ctrl+S"),
+            button("", self.showMinimized, tip="Свернуть", symbol="minus"),
+            self.window_mode,
+            button("", self.close, tip="Закрыть", symbol="x"),
+        )
         outer.addWidget(self.head)
         body = QHBoxLayout()
-        body.setSpacing(16)
+        body.setSpacing(0)
         outer.addLayout(body, 1)
-        canvas = panel(body, 12)
-        self.title = label("  ◈  Torus Knot   /   DEMO")
-        self.compare = button("Оригинал", self.refresh, tip="Сравнить с исходником")
+        canvas = QVBoxLayout()
+        canvas.setSpacing(0)
+        body.addLayout(canvas, 1)
+        self.tools, tools = bar(48, "tools")
+        self.title = label("Узел тора", "filename")
+        self.title.setMinimumWidth(44)
+        self.title.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.compare = button(
+            "Оригинал", self.refresh, tip="Сравнить с исходником", symbol="columns-2"
+        )
         self.compare.setCheckable(True)
-        self.focus = button("[ + ]", self.zen, "flat", "Только изображение  /  F")
-        self.info = label("", "muted")
-        row(canvas, self.title, None, self.info, self.compare, self.focus)
+        self.focus = button("", self.zen, tip="На весь экран  ·  F11", symbol="expand")
+        self.info = label("", "mono")
+        actions = row(tools, self.title, self.info, self.compare, self.focus)
+        actions.setStretch(0, 1)
+        canvas.addWidget(self.tools)
         self.stage = Stage()
         canvas.addWidget(self.stage, 1)
-        self.play = button(" II ", self.toggle, "primary", "Пробел")
+        self.transport, transport = bar(60, "transport")
+        self.play = button("", self.toggle, tip="Пауза  ·  Пробел", symbol="pause")
         self.seek = QSlider(Qt.Horizontal)
+        self.seek.setObjectName("timeline")
         self.seek.setRange(0, 10000)
-        self.seek.sliderMoved.connect(self.scrub)
-        self.seek.sliderReleased.connect(lambda: self.scrub(self.seek.value()))
-        self.timer_label = label("", "muted")
-        self.rewind = button("|<", lambda: self.scrub(0), "flat")
-        row(canvas, self.rewind, self.play, self.seek, self.timer_label)
+        self.seek.valueChanged.connect(self.scrub)
+        self.timer_label = label("", "mono")
+        self.rewind = button(
+            "", lambda: self.scrub(0), tip="В начало", symbol="skip-back"
+        )
+        row(transport, self.rewind, self.play, self.seek, self.timer_label)
+        canvas.addWidget(self.transport)
         self.side = QFrame()
-        self.side.setFixedWidth(310)
+        self.side.setFixedWidth(280)
         self.side.setObjectName("panel")
         body.addWidget(self.side)
         side = QVBoxLayout(self.side)
-        side.setContentsMargins(16, 14, 16, 16)
-        row(side, label("Параметры"), None, button("Сброс", self.reset, "flat"))
+        side.setContentsMargins(16, 8, 16, 16)
+        side.setSpacing(8)
+        row(
+            side,
+            label("Настройки", "heading"),
+            None,
+            button("", self.reset, tip="Сбросить настройки", symbol="rotate-ccw"),
+        )
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
@@ -221,11 +240,17 @@ class Studio(QWidget):
         scroll.setWidget(wrap)
         side.addWidget(scroll)
         controls = QVBoxLayout(wrap)
-        controls.setContentsMargins(4, 8, 6, 6)
-        controls.setSpacing(11)
-        controls.addWidget(label("01   /   СИМВОЛЫ", "section"))
+        controls.setContentsMargins(0, 8, 4, 0)
+        controls.setSpacing(8)
+        controls.addWidget(label("Символы", "section"))
         self.ramp = QComboBox()
-        self.ramp.addItems(RAMPS + ["Свой набор…"])
+        self.ramp.addItems(list(PRESETS) + ["Свой набор…"])
+        self.ramp.setMaxVisibleItems(12)
+        for i, chars in enumerate(RAMPS):
+            self.ramp.setItemData(i, chars, Qt.ToolTipRole)
+        self.scale = label("", "scale")
+        self.scale.setAlignment(Qt.AlignCenter)
+        self.scale.setFixedHeight(36)
         self.custom = QLineEdit(RAMPS[0])
         self.custom.setMaxLength(80)
         self.custom.hide()
@@ -234,12 +259,17 @@ class Studio(QWidget):
         )
         controls.addWidget(self.ramp)
         controls.addWidget(self.custom)
+        controls.addWidget(self.scale)
+        self.ramp.currentIndexChanged.connect(self.update_scale)
+        self.custom.textChanged.connect(self.update_scale)
         self.sliders = []
 
         def slider(title, lo, hi):
-            value = label("", "green")
+            controls.addSpacing(4)
+            value = label("", "mono")
             row(controls, label(title), None, value)
             bar = QSlider(Qt.Horizontal)
+            bar.setFixedHeight(16)
             bar.setRange(lo, hi)
             bar.valueChanged.connect(lambda v: value.setText(str(v)))
             bar.setValue(lo)
@@ -248,56 +278,57 @@ class Studio(QWidget):
             self.sliders.append(bar)
 
         slider("Столбцы", 44, 280)
-        controls.addSpacing(8)
-        self.color_label = label("", "green")
-        row(controls, label("02   /   ЦВЕТ", "section"), None, self.color_label)
+        controls.addSpacing(16)
+        self.color_label = label("", "muted")
+        row(controls, label("Цвет", "section"), None, self.color_label)
         self.swatches = []
         chips = row(controls)
         for i, c in enumerate(COLORS):
-            color = (
-                QColor(*c).name()
-                if c
-                else "qlineargradient(x1:0,y1:1,x2:1,y2:0,stop:0 #64ffd3,stop:0.5 #8d78ff,stop:1 #ff8275)"
+            b = button(
+                "RGB" if not i else "●",
+                lambda checked=False, n=i: self.palette_set(n),
+                "chip",
+                ["Оригинал", "Белый", "Лайм", "Ирис", "Янтарь"][i],
             )
-            b = button("", lambda checked=False, n=i: self.palette_set(n))
-            b.setFixedSize(42, 32)
+            b.setFixedSize(40, 32)
             b.setCheckable(True)
-            b.setStyleSheet(
-                "QPushButton {background:"
-                + color
-                + ";padding:0;border:4px solid #14151b;border-radius:9px;} QPushButton:checked {border:2px solid white;}"
-            )
+            if c:
+                b.setStyleSheet("color:" + QColor(*c).name() + ";font-size:20px;")
             chips.addWidget(b)
             self.swatches.append(b)
         slider("Контраст", 20, 240)
         slider("Яркость", -100, 100)
         slider("Усиление цвета", 0, 120)
-        self.inv = button("Инверсия", self.refresh)
+        self.inv = button("Инверсия", self.refresh, "toggle")
         self.inv.setCheckable(True)
         controls.addWidget(self.inv)
-        controls.addSpacing(8)
-        controls.addWidget(label("03   /   ДВИЖЕНИЕ", "section"))
+        controls.addSpacing(16)
+        controls.addWidget(label("Движение", "section"))
         self.motion = QComboBox()
         self.motion.addItems(["Без эффекта", "Световая волна", "Искажение", "Пульс"])
         controls.addWidget(self.motion)
         controls.addStretch()
-        self.foot = QWidget()
-        bottom = QVBoxLayout(self.foot)
-        bottom.setContentsMargins(0, 0, 0, 0)
-        self.status = label("●  ГОТОВО", "green")
-        row(
+        self.foot, bottom = bar(36, "footer")
+        self.status = label("Демонстрация", "muted")
+        self.status.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        hints = row(
             bottom,
             self.status,
-            None,
-            label(
-                "SPACE  Пауза     F  Просмотр     F11  Экран     ESC  Назад", "muted"
-            ),
+            label("Space", "key"),
+            label("Пауза", "muted"),
+            label("F", "key"),
+            label("На весь экран", "muted"),
+            label("Esc", "key"),
+            label("Назад", "muted"),
         )
+        hints.setStretch(0, 1)
         outer.addWidget(self.foot)
         self.reset()
+        self.update_scale()
         for key, fn in [
             ("Space", self.toggle),
-            ("F11", self.full),
+            ("F11", self.zen),
+            ("Ctrl+G", self.giphy),
             ("F", self.zen),
             ("Esc", self.escape),
             ("Ctrl+O", self.pick),
@@ -323,12 +354,18 @@ class Studio(QWidget):
         for j, b in enumerate(self.swatches):
             b.setChecked(i == j)
 
+    def update_scale(self):
+        chars = self.settings()[4]
+        self.scale.setText(
+            "".join(chars[round(i * (len(chars) - 1) / 21)] for i in range(22))
+        )
+
     def settings(self):
         cols, contrast, light, boost = [bar.value() for bar in self.sliders]
         chars = (
             self.custom.text() or RAMPS[0]
             if self.ramp.currentIndex() == len(RAMPS)
-            else self.ramp.currentText()
+            else RAMPS[self.ramp.currentIndex()]
         )
         return (
             cols,
@@ -346,32 +383,35 @@ class Studio(QWidget):
             self.windowHandle().startSystemMove()
 
     def mouseDoubleClickEvent(self, event):
-        if self.side.isHidden():
+        if (
+            self.stage.geometry().contains(event.position().toPoint())
+            or self.stage.immersive
+        ):
             self.zen()
 
     def full(self):
         if self.isFullScreen():
             self.showNormal()
             self.resize(1100, 720)
+            self.window_mode.setIcon(icon("maximize"))
+            self.window_mode.setToolTip("Развернуть редактор")
         else:
             self.showFullScreen()
+            self.window_mode.setIcon(icon("minimize"))
+            self.window_mode.setToolTip("Оконный режим")
 
     def zen(self):
-        visible = self.side.isHidden()
-        for item in (
-            self.side,
-            self.head,
-            self.foot,
-            self.title,
-            self.compare,
-            self.info,
-            self.play,
-            self.seek,
-            self.timer_label,
-            self.rewind,
-        ):
-            item.setVisible(visible)
-        self.focus.setVisible(visible)
+        entering = not self.stage.immersive
+        self.stage.immersive = entering
+        if entering:
+            self.restore_window = not self.isFullScreen()
+            self.showFullScreen()
+        for item in (self.side, self.head, self.foot, self.tools, self.transport):
+            item.setVisible(not entering)
+        self.stage.setCursor(Qt.BlankCursor if entering else Qt.ArrowCursor)
+        if not entering and self.restore_window:
+            self.showNormal()
+        self.stage.update()
 
     def escape(self):
         if self.side.isHidden():
@@ -383,7 +423,8 @@ class Studio(QWidget):
 
     def toggle(self):
         self.playing = not self.playing
-        self.play.setText(" II " if self.playing else " > ")
+        self.play.setIcon(icon("pause" if self.playing else "play"))
+        self.play.setToolTip("Пауза" if self.playing else "Воспроизвести")
 
     def scrub(self, n):
         self.position = min(
@@ -423,7 +464,9 @@ class Studio(QWidget):
                 self.status.setText("Ошибка  /  " + str(e)[:65])
                 return
         if not self.seek.isSliderDown():
+            self.seek.blockSignals(True)
             self.seek.setValue(round(self.position / self.src.duration * 10000))
+            self.seek.blockSignals(False)
         self.timer_label.setText(
             stamp(self.position) + " / " + stamp(self.src.duration)
         )
@@ -468,10 +511,10 @@ class Studio(QWidget):
             self.src.close()
             self.src = source
             self.position = 0
-            self.title.setText("  ◈  " + source.path.name[:26])
-            self.status.setText(
-                "●  " + str(source.size[0]) + " × " + str(source.size[1])
+            self.title.setText(
+                path.title if isinstance(path, Gif) else source.path.name
             )
+            self.status.setText(str(source.size[0]) + " × " + str(source.size[1]))
             self.compare.setChecked(False)
             if not self.playing:
                 self.toggle()
@@ -480,7 +523,7 @@ class Studio(QWidget):
         self.run_job(
             "Открываю…",
             lambda: Source(
-                download(path, self.temp.name) if isinstance(path, str) else path
+                download(path, self.temp.name) if isinstance(path, (str, Gif)) else path
             ),
             opened,
         )
@@ -491,30 +534,15 @@ class Studio(QWidget):
             self.load(text)
 
     def giphy(self):
-        d = QDialog(self)
-        d.setWindowTitle("GIPHY")
-        layout = QVBoxLayout(d)
-        layout.setContentsMargins(26, 26, 26, 26)
-        layout.setSpacing(18)
-        layout.addWidget(label("GIPHY   /   Импорт по ссылке", "green"))
-        layout.addWidget(label("Найдите GIF на сайте и вставьте ссылку на неё."))
-        link = QLineEdit()
-        link.setPlaceholderText("https://giphy.com/gifs/…")
-        if "giphy.com/" in QApplication.clipboard().text():
-            link.setText(QApplication.clipboard().text())
-        layout.addWidget(link)
-        row(
-            layout,
-            button(
-                "Поиск на GIPHY ↗",
-                lambda: QDesktopServices.openUrl(QUrl("https://giphy.com/")),
-            ),
-            None,
-            button("Открыть", d.accept, "primary"),
-        )
-        link.returnPressed.connect(d.accept)
-        if d.exec() and link.text():
-            self.load(link.text())
+        dialog = Gallery(self)
+        self.timer.stop()
+        try:
+            if dialog.exec() and dialog.selection:
+                self.load(dialog.selection)
+        finally:
+            dialog.deleteLater()
+            self.clock = time.monotonic()
+            self.timer.start()
 
     def dragEnterEvent(self, e):
         if e.mimeData().hasUrls():
@@ -553,7 +581,7 @@ class Studio(QWidget):
 
         def done(_):
             self.status.setText(
-                "Отменено" if self.cancelled else "●  Сохранено  /  " + path.name[:28]
+                "Отменено" if self.cancelled else "Сохранено · " + path.name[:28]
             )
 
         self.run_job(
@@ -575,7 +603,7 @@ class Studio(QWidget):
 
 def create():
     app = QApplication(sys.argv)
-    QFontDatabase.addApplicationFont(str(ASSETS / "mono.ttf"))
+    QFontDatabase.addApplicationFont(str(ASSETS / "regular.ttf"))
     app.setStyle("Fusion")
     app.setStyleSheet(
         (ASSETS / "style.qss")

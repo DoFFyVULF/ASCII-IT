@@ -1,16 +1,56 @@
+"""Client-side GIPHY search. Only parse JSON, never execute page scripts."""
+
+import json
+import os
 import re
 import tempfile
 import urllib.request
+from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlencode, urlsplit
+
+PAGE = 9
+
+
+@dataclass(frozen=True)
+class Gif:
+    title: str
+    preview: str
+    url: str
+
+
+def validate(url):
+    p = urlsplit(url)
+    if (
+        p.scheme != "https"
+        or not re.fullmatch(
+            r"(?:(?:www|i|media\d*|api)\.)?giphy\.com", p.hostname or ""
+        )
+        or p.username
+        or p.port
+    ):
+        raise ValueError("Нужна HTTPS-ссылка с giphy.com")
+    return p
+
+
+class Redirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        validate(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def fetch(url, mb=4):
+    validate(url)
+    limit = mb * 1024 * 1024
+    with urllib.request.build_opener(Redirect).open(url, timeout=12) as res:
+        data = res.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError(f"Файл превышает {mb} МБ")
+    return data
 
 
 def media_url(link):
-    url = urlsplit(link.strip())
-    if url.scheme != "https" or not re.fullmatch(
-        r"(?:(?:www|i|media\d*)\.)?giphy\.com", url.hostname or ""
-    ):
-        raise ValueError("Нужна HTTPS-ссылка с giphy.com")
+    url = validate(link.strip())
     parts = url.path.strip("/").split("/")
     if parts[0] in ("gifs", "stickers") and len(parts) == 2:
         code = parts[-1].split("-")[-1]
@@ -26,13 +66,85 @@ def media_url(link):
 
 
 def download(link, folder):
-    url = media_url(link)
-    with urllib.request.urlopen(url, timeout=15) as response:
-        data = response.read(40 * 1024 * 1024 + 1)
-    if len(data) > 40 * 1024 * 1024 or not data.startswith((b"GIF87a", b"GIF89a")):
-        raise ValueError("GIF недоступна или превышает 40 МБ")
+    url = link.url if isinstance(link, Gif) else media_url(link)
+    data = fetch(url, 40)
+    if not data.startswith((b"GIF87a", b"GIF89a")):
+        raise ValueError("GIF недоступна")
     with tempfile.NamedTemporaryFile(
         dir=folder, prefix="GIPHY-", suffix=".gif", delete=False
     ) as file:
         file.write(data)
         return Path(file.name)
+
+
+def public_results(html):
+    # The public search page serializes its first set of GIFs in JSON chunks.
+    chunks = []
+    for raw in re.findall(r"self\.__next_f\.push\((.*?)\)</script>", html, re.S):
+        try:
+            part = json.loads(raw)
+        except ValueError:
+            continue
+        if isinstance(part, list) and len(part) > 1 and isinstance(part[1], str):
+            chunks.append(part[1])
+    payload = "".join(chunks)
+    marker = '"initialGifs":'
+    if marker in payload:
+        return json.JSONDecoder().raw_decode(payload.split(marker, 1)[1].lstrip())[0]
+    # Some layouts only expose structured image metadata.
+    for block in re.findall(
+        r'<script type="application/ld\+json">(.*?)</script>', html, re.S
+    ):
+        images = json.loads(block).get("image", [])
+        if isinstance(images, list) and images:
+            items = []
+            for im in images:
+                url = media_url(im["contentUrl"])
+                items.append(
+                    {
+                        "title": im.get("name"),
+                        "images": {
+                            "original": {"url": url},
+                            "fixed_width_small": {
+                                "url": url.replace("/giphy.gif", "/100w.gif")
+                            },
+                        },
+                    }
+                )
+            return items
+    raise ValueError("Не удалось прочитать выдачу GIPHY")
+
+
+def search(query, page=0):
+    key = os.getenv("GIPHY_API_KEY", "").strip()
+    if key:
+        params = dict(
+            api_key=key, limit=PAGE, offset=page * PAGE, rating="pg-13", lang="ru"
+        )
+        if query:
+            params["q"] = query
+        endpoint = "search" if query else "trending"
+        reply = json.loads(
+            fetch("https://api.giphy.com/v1/gifs/" + endpoint + "?" + urlencode(params))
+        )
+        items = reply["data"]
+        total = reply["pagination"]["total_count"]
+    else:
+        slug = quote("-".join((query or "trending").split()), safe="")
+        items = public_results(fetch("https://giphy.com/search/" + slug).decode())
+        total = len(items)
+    results = []
+    for entry in items:
+        imgs = entry["images"]
+        thumb = next(
+            (
+                imgs[x]["url"]
+                for x in ("preview_gif", "fixed_width_small", "fixed_width", "original")
+                if imgs.get(x, {}).get("url")
+            ),
+            None,
+        )
+        results.append(
+            Gif(entry.get("title") or "GIPHY", thumb, imgs["original"]["url"])
+        )
+    return results, total

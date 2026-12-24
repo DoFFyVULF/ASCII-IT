@@ -8,7 +8,29 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont, ImageOps, UnidentifiedImageError
 
 ASSETS = Path(__file__).parent / "assets"
-RAMPS = [" .:-=+*({#%@", " .'~:/!+<>xX$#@", " .:01", " .░▒▓█"]
+PRESETS = {
+    "Классика": " .:-=+*({#%@",
+    "Типографика": " .'~:/!+<>xX$#@",
+    "Двоичный код": " .:01",
+    "Блоки": " .░▒▓█",
+    "Печатная машинка": " .,:;!i1tfLCG08@",
+    "Гравюра": " .-/|+X#%M",
+    "Штриховка": " .:/\\|xX#",
+    "Точки": " .:;oO08@",
+    "Скобки": " .()[]{}<>#",
+    "Контур": " ._-~=+*#",
+    "Цифры": " .1724356908",
+    "Шестнадцатеричный": " .1F7ACEB08",
+    "Матрица": " .:iI17TXZNM",
+    "Терминал": " .-+=>|/\\*$@",
+    "Волны": " .~-=+*%&@",
+    "Вертикали": " .!|ilITMH",
+    "Пиксели": " ▏▎▍▌▋▊▉█",
+    "Ступени": " ▁▂▃▄▅▆▇█",
+    "Плотный текст": " .'-,_~:;!+=ixtnuvzXLO0Q8%B#@",
+    "Два тона": " @",
+}
+RAMPS = list(PRESETS.values())
 BG = (7, 8, 10)
 COLORS = [None, (240, 245, 249), (192, 255, 86), (166, 145, 255), (255, 132, 72)]
 FPS = 30
@@ -20,7 +42,22 @@ def atlas(ramp, w, h):
     masks = []
     for c in ramp:
         tile = Image.new("L", (w, h))
+        # Exact eighth-cell coverage, independent of the font baseline.
+        if c in "▁▂▃▄▅▆▇█":
+            extent = (ord(c) - 0x2580) * h / 8
+            mask = np.clip(extent - np.arange(h)[::-1], 0, 1) * 255
+            masks.append(np.repeat(mask.astype("uint8")[:, None], w, axis=1))
+            continue
+        if c in "▏▎▍▌▋▊▉":
+            extent = (0x2590 - ord(c)) * w / 8
+            mask = np.clip(extent - np.arange(w), 0, 1) * 255
+            masks.append(np.repeat(mask.astype("uint8")[None, :], h, axis=0))
+            continue
         ImageDraw.Draw(tile).text((w / 2, h / 2), c, 255, font=font, anchor="mm")
+        if c != " " and not tile.getbbox():
+            ImageDraw.Draw(tile).text(
+                (w / 2, h / 2 - 1), c, 255, font=font, anchor="mm"
+            )
         masks.append(np.asarray(tile))
     return np.stack(masks)
 
