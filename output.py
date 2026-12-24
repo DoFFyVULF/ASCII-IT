@@ -5,19 +5,23 @@ from pathlib import Path
 from engine import FPS, Source, ff, render
 
 
-def save(path, media, settings, time, progress, include_audio=False):
+def save(path, media, settings, time, progress, include_audio=False, ultra=False):
     ext = path.suffix.lower()
-    src = Source(media)
+    src = Source(media, ultra)
+
+    def draw(t, text=False):
+        return render(
+            src.frame(t), t, settings, text, ultra=ultra, source_size=src.size
+        )
+
     proc = None
     with tempfile.NamedTemporaryFile(dir=path.parent, suffix=ext, delete=False) as f:
         tmp = Path(f.name)
     try:
         if ext == ".txt":
-            tmp.write_text(
-                render(src.frame(time), time, settings, True), encoding="utf8"
-            )
+            tmp.write_text(draw(time, True), encoding="utf8")
         elif ext == ".png":
-            render(src.frame(time), time, settings).save(tmp)
+            draw(time).save(tmp)
         else:
             audio = []
             if (
@@ -43,11 +47,21 @@ def save(path, media, settings, time, progress, include_audio=False):
                     audio += ["-c:a", "aac", "-b:a", "192k"]
             fps = 20 if ext == ".gif" else FPS
             count = max(1, round(src.duration * fps))
+            reuse = src.pic is not None and not settings[6]
+            previous = None
+            frame_bytes = None
             for i in range(count):
                 if not progress(i * 100 // count):
                     return
                 t = i / fps
-                frame = render(src.frame(t), t, settings)
+                key = src.frame_index(t) if reuse and src.times else (0 if reuse else i)
+                if key != previous:
+                    previous = key
+                    frame_bytes = None
+                    frame = draw(t)
+                    size = frame.size
+                    frame_bytes = frame.tobytes()
+                    del frame
                 if not proc:
                     codec = (
                         [
@@ -70,6 +84,27 @@ def save(path, media, settings, time, progress, include_audio=False):
                             "yuv420p",
                         ]
                     )
+                    if ultra and ext == ".mp4":
+                        codec = [
+                            "-vf",
+                            "scale=out_color_matrix=bt709:out_range=tv:flags=accurate_rnd+full_chroma_int,format=yuv420p",
+                            "-colorspace",
+                            "bt709",
+                            "-color_primaries",
+                            "bt709",
+                            "-color_trc",
+                            "bt709",
+                            "-c:v",
+                            "libx264",
+                            "-preset",
+                            "veryfast",
+                            "-crf",
+                            "14",
+                            "-threads",
+                            "6",
+                            "-tune",
+                            "fastdecode",
+                        ]
                     proc = subprocess.Popen(
                         [
                             ff.get_ffmpeg_exe(),
@@ -81,7 +116,7 @@ def save(path, media, settings, time, progress, include_audio=False):
                             "-pix_fmt",
                             "rgb24",
                             "-s",
-                            f"{frame.width}x{frame.height}",
+                            f"{size[0]}x{size[1]}",
                             "-r",
                             str(fps),
                             "-i",
@@ -93,7 +128,8 @@ def save(path, media, settings, time, progress, include_audio=False):
                         stdin=subprocess.PIPE,
                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                     )
-                proc.stdin.write(frame.tobytes())
+                proc.stdin.write(frame_bytes)
+
             proc.stdin.close()
             if proc.wait():
                 raise RuntimeError("FFmpeg export failed")

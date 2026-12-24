@@ -40,3 +40,4 @@ QProgressBar {background:#29292c;text-align:center;}
 QProgressBar::chunk {background:#596e39;}
 QToolTip {color:#eeeeef;background:#252528;}
 
+QPushButton#quality:checked {color:#c1fc6b;background:#282c22;border-color:#637748;}

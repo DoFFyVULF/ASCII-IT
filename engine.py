@@ -62,16 +62,76 @@ def atlas(ramp, w, h):
     return np.stack(masks)
 
 
-def render(image, t, settings, as_text=False, sampled=False):
-    cols, contrast, light, palette, ramp, invert, motion, glow = settings
-    rows = (
-        image.height
-        if sampled
-        else max(1, round(cols * image.height / image.width * 0.72))
+def uhd_layout(size):
+    width, height = size
+    canvas = (3840, 2160) if width >= height else (2160, 3840)
+    factor = min(canvas[0] / width, canvas[1] / height)
+    content = (round(width * factor), round(height * factor))
+    return canvas, content
+
+
+def grid_size(size, cols, ultra):
+    if ultra:
+        # Keep at least six horizontal pixels per character even on narrow sources.
+        cols = min(cols, uhd_layout(size)[1][0] // 6)
+    return cols, max(1, round(cols * size[1] / size[0] * 0.72))
+
+
+def sample(image, grid, ultra):
+    return (
+        image.resize(grid, Image.Resampling.LANCZOS, reducing_gap=2.0)
+        if ultra
+        else image.resize(grid, Image.Resampling.BOX)
     )
+
+
+@lru_cache(maxsize=24)
+def spans(length, count):
+    # Round cell boundaries, not cell widths. Every output pixel belongs to one glyph.
+    edges = np.rint(np.linspace(0, length, count + 1)).astype(int)
+    widths = np.diff(edges)
+    groups = []
+    for width in np.unique(widths):
+        cells = np.flatnonzero(widths == width)
+        pixels = (edges[cells, None] + np.arange(width)).ravel()
+        groups.append((int(width), cells, pixels))
+    return groups
+
+
+def native_mask(indices, ramp, size):
+    rows, cols = indices.shape
+    width, height = size
+    mask = np.empty((height, width), np.uint8)
+    for h, ys, yp in spans(height, rows):
+        for w, xs, xp in spans(width, cols):
+            tiles = atlas(ramp, w, h)[indices[np.ix_(ys, xs)]]
+            block = tiles.transpose(0, 2, 1, 3).reshape(len(yp), len(xp))
+            if len(xp) == width and len(yp) == height:
+                return Image.fromarray(block)
+            if len(xp) == width:
+                mask[yp] = block
+            else:
+                mask[np.ix_(yp, xp)] = block
+    return Image.fromarray(mask)
+
+
+def render(
+    image,
+    t,
+    settings,
+    as_text=False,
+    sampled=False,
+    *,
+    ultra=False,
+    preview=False,
+    source_size=None,
+    pad=True,
+):
+    cols, contrast, light, palette, ramp, invert, motion, glow = settings
+    aspect = source_size or image.size
+    cols, rows = image.size if sampled else grid_size(aspect, cols, ultra)
     rgb = np.asarray(
-        image if sampled else image.resize((cols, rows), Image.Resampling.BOX),
-        np.float32,
+        image if sampled else sample(image, (cols, rows), ultra), np.float32
     )
     rgb = (rgb - 90) * (contrast / 100) + 90 + light
     if invert:
@@ -89,12 +149,35 @@ def render(image, t, settings, as_text=False, sampled=False):
         else:
             rgb *= 0.92 + 0.42 * math.sin(phase)
     rgb = rgb.clip(0, 255)
-    lum = rgb @ np.array([0.27, 0.56, 0.17], np.float32)
+    if ultra:
+        # Perceived brightness keeps saturated blues and reds visible in shadow cells.
+        lum = np.sqrt((rgb * rgb) @ np.array([0.2126, 0.7152, 0.0722], np.float32))
+        peak = rgb.max(axis=2)
+        lum += 0.18 * (peak - lum)
+    else:
+        lum = rgb @ np.array([0.27, 0.56, 0.17], np.float32)
     indices = np.minimum((lum * (len(ramp) / 255)).astype(int), len(ramp) - 1)
     if as_text:
         return "\n".join("".join(row) for row in np.array(list(ramp))[indices])
     if palette:
         rgb = np.asarray(COLORS[palette], np.float32) * (0.35 + lum[..., None] / 350)
+    if ultra:
+        canvas, size = uhd_layout(aspect)
+        if preview:
+            factor = max(0.5, 4 * cols / size[0])
+            size = tuple(max(1, round(x * factor)) for x in size)
+        # Apply the same gain to all channels, rolling off highlights without whitening them.
+        peak = rgb.max(axis=2, keepdims=True) if palette else peak[..., None]
+        rgb *= 1 + (glow / 100) * np.maximum(0, 1 - peak / 255)
+        ink = Image.fromarray(rgb.clip(0, 255).astype("uint8")).resize(
+            size, Image.Resampling.NEAREST
+        )
+        mask = native_mask(indices, ramp, size)
+        result = Image.new("RGB", size if preview or not pad else canvas, BG)
+        result.paste(
+            ink, ((result.width - size[0]) // 2, (result.height - size[1]) // 2), mask
+        )
+        return result
     w = max(4, round(1440 / cols))
     h = max(5, round(w / 0.72))
     mask = atlas(ramp, w, h)[indices].transpose(0, 2, 1, 3)
@@ -151,7 +234,8 @@ def demo(t):
 
 
 class Source:
-    def __init__(self, path=None):
+    def __init__(self, path=None, ultra=False):
+        self.ultra = ultra
         self.grid = {}
         self.path = path
         self.video = self.pic = None
@@ -187,10 +271,16 @@ class Source:
 
     def start_video(self, t):
         self.close()
+        # Decode to an oversampled grid, never enlarge a small video in FFmpeg.
+        scale = (
+            "scale='min(iw,1280)':'min(ih,1280)':force_original_aspect_ratio=decrease:flags=lanczos"
+            if self.ultra
+            else "scale=640:-1"
+        )
         self.video = ff.read_frames(
             str(self.path),
             input_params=["-protocol_whitelist", "file,pipe", "-ss", str(t)],
-            output_params=["-vf", f"scale=640:-1,fps={FPS}"],
+            output_params=["-vf", f"fps={FPS},{scale}"],
         )
         self.meta = next(self.video)
         self.index = round(t * FPS) - 1
@@ -198,18 +288,25 @@ class Source:
     def frame_index(self, t):
         return min(len(self.times) - 1, bisect.bisect_right(self.times, t * 1000))
 
+    def set_quality(self, ultra, t):
+        if self.ultra != ultra:
+            self.ultra = ultra
+            self.grid.clear()
+            if self.video:
+                self.start_video(round(t * FPS) / FPS)
+
     def preview_sample(self, t, cols):
         # Store only cell colors for loops that fit within 32 MiB (4 bytes per RGB pixel in Pillow).
         if self.pic is None or not self.times:
             return self.frame(t)
-        rows = max(1, round(cols * self.size[1] / self.size[0] * 0.72))
+        cols, rows = grid_size(self.size, cols, self.ultra)
         if self.grid and next(iter(self.grid.values())).width != cols:
             self.grid.clear()
         if cols * rows * 4 * len(self.times) > 32 * 1024**2:
             return self.frame(t)
         i = self.frame_index(t)
         if i not in self.grid:
-            self.grid[i] = self.frame(t).resize((cols, rows), Image.Resampling.BOX)
+            self.grid[i] = sample(self.frame(t), (cols, rows), self.ultra)
         return self.grid[i]
 
     def frame(self, t):

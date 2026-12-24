@@ -1,6 +1,7 @@
 """English UI strings double as translation keys."""
 
 RU = {
+    "4K export and high-detail preview": "Экспорт в 4K и детализированный просмотр",
     "Open": "Открыть",
     "Open link": "Открыть ссылку",
     "Export": "Экспорт",

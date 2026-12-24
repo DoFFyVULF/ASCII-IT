@@ -36,7 +36,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from engine import ASSETS, COLORS, PRESETS, RAMPS, Source, render
+from engine import ASSETS, COLORS, PRESETS, RAMPS, Source, grid_size, render, uhd_layout
 from i18n import RU
 from links import download, looks_like_link
 from output import save
@@ -220,10 +220,20 @@ class Stage(QWidget):
             p.drawImage(self.frame_rect(), self.frame)
 
 
-def preview(src, t, settings, original):
+def preview(src, t, settings, original, ultra=False, fast=False):
+    src.set_quality(ultra, t)
     im = src.frame(t) if original else src.preview_sample(t, settings[0])
     if not original:
-        im = render(im, t, settings, sampled=bool(src.grid))
+        im = render(
+            im,
+            t,
+            settings,
+            sampled=bool(src.grid),
+            ultra=ultra,
+            preview=fast,
+            source_size=src.size if ultra else None,
+            pad=False,
+        )
     return QImage(
         im.tobytes(), im.width, im.height, im.width * 3, QImage.Format_RGB888
     ).copy()
@@ -351,6 +361,16 @@ class Studio(QWidget):
         controls = QVBoxLayout(wrap)
         controls.setContentsMargins(0, 8, 4, 0)
         controls.setSpacing(8)
+        self.ultra = button(
+            "Ultra HD  ·  4K",
+            self.change_quality,
+            "quality",
+            "4K export and high-detail preview",
+        )
+        self.ultra.setCheckable(True)
+        self.density = {False: 144, True: 384}
+        controls.addWidget(self.ultra)
+        controls.addSpacing(8)
         controls.addWidget(label("Characters", "section"))
         self.ramp = QComboBox()
         self.ramp.addItems(list(PRESETS) + ["Custom…"])
@@ -517,7 +537,23 @@ class Studio(QWidget):
         if self.stage.immersive:
             self.stage.show_notice(self.volume.toolTip())
 
+    def change_quality(self, enabled):
+        self.density[not enabled] = self.sliders[0].value()
+        self.update_limit()
+        self.sliders[0].setValue(self.density[enabled])
+        self.refresh()
+
+    def update_limit(self):
+        enabled = self.ultra.isChecked()
+        limit = grid_size(self.src.size, 640, True)[0] if enabled else 280
+        self.sliders[0].setMaximum(limit)
+        if enabled:
+            self.sliders[0].setValue(self.density[True])
+
     def reset(self):
+        self.ultra.setChecked(False)
+        self.density = {False: 144, True: 384}
+        self.update_limit()
         for bar, v in zip(self.sliders, [144, 115, 0, 38]):
             bar.setValue(v)
         self.inv.setChecked(False)
@@ -710,13 +746,25 @@ class Studio(QWidget):
         )
         opts = self.settings()
         static = self.src.pic is not None and not self.src.times and not opts[6]
-        key = (0 if static else int(self.position * 30), opts, self.compare.isChecked())
+        ultra = self.ultra.isChecked()
+        fast = ultra and not static and (self.playing or self.seek.isSliderDown())
+        key = (
+            0 if static else int(self.position * 30),
+            opts,
+            ultra,
+            fast,
+            self.compare.isChecked(),
+        )
         if key != self.previous:
             self.previous = key
+            cols, rows = grid_size(self.src.size, opts[0], ultra)
+            resolution = " × ".join(map(str, uhd_layout(self.src.size)[0]))
             self.info.setText(
-                f"{opts[0]} × {round(opts[0] * self.src.size[1] / self.src.size[0] * 0.72)}"
+                f"{cols} × {rows}" + (f"  ·  {resolution}" if ultra else "")
             )
-            self.job = self.pool.submit(preview, self.src, self.position, opts, key[-1])
+            self.job = self.pool.submit(
+                preview, self.src, self.position, opts, key[-1], ultra, fast
+            )
 
     def run_job(self, title, work, callback, export=False):
         if self.pending:
@@ -759,7 +807,12 @@ class Studio(QWidget):
             self.sound.setVisible(bool(source.video and source.meta.get("audio_codec")))
             self.volume.setVisible(not self.sound.isHidden())
             self.stage.reset_zoom()
+            if self.ultra.isChecked() and self.sliders[0].value() != min(
+                self.density[True], self.sliders[0].maximum()
+            ):
+                self.density[True] = self.sliders[0].value()
             self.src = source
+            self.update_limit()
             self.position = 0
             self.title.setText(source.path.name)
             self.status.setText(str(source.size[0]) + " × " + str(source.size[1]))
@@ -866,6 +919,7 @@ class Studio(QWidget):
             if include_audio is None:
                 return
         settings, t, source = self.settings(), self.position, self.src.path
+        ultra = self.ultra.isChecked()
 
         def report(n):
             self.progress.emit(n)
@@ -880,7 +934,7 @@ class Studio(QWidget):
 
         self.run_job(
             self.text("Export") + " · " + path.name,
-            lambda: save(path, source, settings, t, report, include_audio),
+            lambda: save(path, source, settings, t, report, include_audio, ultra),
             done,
             True,
         )
