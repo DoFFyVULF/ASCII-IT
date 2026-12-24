@@ -1,5 +1,8 @@
 name: Desktop
-on: [push, workflow_dispatch]
+on:
+  push:
+    paths-ignore: ['**.md', '**.mp4', 'trailer.py', 'preview.png']
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
@@ -10,8 +13,8 @@ jobs:
         os: [windows-latest, macos-latest, ubuntu-24.04]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.11'
       - run: python -m pip install -r requirements.txt
@@ -21,8 +24,9 @@ jobs:
         run: ditto -c -k --keepParent dist/ASCII-IT.app dist/mac.zip
       - if: runner.os == 'Linux'
         run: tar -czf dist/linux.tar.gz -C dist ASCII-IT
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ASCII-IT-${{ runner.os }}
           path: ${{ runner.os == 'Windows' && 'dist/ASCII-IT' || runner.os == 'macOS' && 'dist/mac.zip' || 'dist/linux.tar.gz' }}
           include-hidden-files: true
+
