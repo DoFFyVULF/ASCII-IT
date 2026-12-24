@@ -5,7 +5,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QPointF, QRectF, QSettings, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import (
     QColor,
     QFontDatabase,
@@ -18,7 +18,9 @@ from PySide6.QtGui import (
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
 from PySide6.QtWidgets import (
     QApplication,
+    QCheckBox,
     QComboBox,
+    QDialog,
     QFileDialog,
     QFrame,
     QHBoxLayout,
@@ -35,16 +37,22 @@ from PySide6.QtWidgets import (
 )
 
 from engine import ASSETS, COLORS, PRESETS, RAMPS, Source, render
-from gallery import Gallery, icon
-from giphy import Gif, download, looks_like_link
+from i18n import RU
+from links import download, looks_like_link
 from output import save
 
 GREEN = "#c1fc6b"
 
 
+def icon(name):
+    return QIcon(str(ASSETS / "icons" / (name + ".svg")))
+
+
 def button(title, action, name="flat", tip="", symbol=None):
     b = QPushButton(title)
     b.setObjectName(name)
+    b.setProperty("caption", title)
+    b.setProperty("hint", tip)
     b.setToolTip(tip)
     b.setCursor(Qt.PointingHandCursor)
     b.setFocusPolicy(Qt.TabFocus)
@@ -61,6 +69,7 @@ def button(title, action, name="flat", tip="", symbol=None):
 def label(text, name=""):
     l = QLabel(text)
     l.setObjectName(name)
+    l.setProperty("caption", text)
     l.setTextFormat(Qt.PlainText)
     return l
 
@@ -231,6 +240,7 @@ class Studio(QWidget):
         self.setObjectName("root")
         self.setWindowFlags(Qt.Window | Qt.FramelessWindowHint)
         self.setAcceptDrops(True)
+        self.prefs = QSettings("ASCII-IT", "Studio")
         self.pool = ThreadPoolExecutor(1)
         self.temp = tempfile.TemporaryDirectory()
         self.src = Source()
@@ -244,17 +254,19 @@ class Studio(QWidget):
         self.setFocusPolicy(Qt.StrongFocus)
         self.setFocus()
         self.head, top = bar(64, "header")
-        self.window_mode = button("", self.full, tip="Оконный режим", symbol="minimize")
+        self.window_mode = button("", self.full, tip="Windowed mode", symbol="minimize")
         row(
             top,
             Logo(),
             None,
-            button("Открыть", self.pick, tip="Ctrl+O", symbol="folder-open"),
-            button("GIPHY", self.giphy, tip="Поиск GIF  ·  Ctrl+G", symbol="search"),
-            button("Экспорт", self.export, "primary", "Ctrl+S"),
-            button("", self.showMinimized, tip="Свернуть", symbol="minus"),
+            button("Open", self.pick, tip="Ctrl+O", symbol="folder-open"),
+            button(
+                "Open link", self.open_link, tip="GIPHY / Tenor · Ctrl+G", symbol="link"
+            ),
+            button("Export", self.export, "primary", "Ctrl+S"),
+            button("", self.showMinimized, tip="Minimize", symbol="minus"),
             self.window_mode,
-            button("", self.close, tip="Закрыть", symbol="x"),
+            button("", self.close, tip="Close", symbol="x"),
         )
         outer.addWidget(self.head)
         body = QHBoxLayout()
@@ -264,14 +276,14 @@ class Studio(QWidget):
         canvas.setSpacing(0)
         body.addLayout(canvas, 1)
         self.tools, tools = bar(48, "tools")
-        self.title = label("Узел тора", "filename")
+        self.title = label("Torus knot", "filename")
         self.title.setMinimumWidth(44)
         self.title.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self.compare = button(
-            "Оригинал", self.refresh, tip="Сравнить с исходником", symbol="columns-2"
+            "Original", self.refresh, tip="Compare with source", symbol="columns-2"
         )
         self.compare.setCheckable(True)
-        self.focus = button("", self.zen, tip="На весь экран  ·  F11", symbol="expand")
+        self.focus = button("", self.zen, tip="Full screen  ·  F11", symbol="expand")
         self.info = label("", "mono")
         actions = row(tools, self.title, self.info, self.compare, self.focus)
         actions.setStretch(0, 1)
@@ -279,18 +291,16 @@ class Studio(QWidget):
         self.stage = Stage()
         canvas.addWidget(self.stage, 1)
         self.transport, transport = bar(60, "transport")
-        self.play = button("", self.toggle, tip="Пауза  ·  Пробел", symbol="pause")
+        self.play = button("", self.toggle, tip="Pause  ·  Space", symbol="pause")
         self.seek = QSlider(Qt.Horizontal)
         self.seek.setObjectName("timeline")
         self.seek.setRange(0, 10000)
         self.seek.valueChanged.connect(self.scrub)
         self.timer_label = label("", "mono")
         self.rewind = button(
-            "", lambda: self.scrub(0), tip="В начало", symbol="skip-back"
+            "", lambda: self.scrub(0), tip="Go to start", symbol="skip-back"
         )
-        self.sound = button(
-            "", self.toggle_sound, tip="Включить звук · M", symbol="volume-x"
-        )
+        self.sound = button("", self.toggle_sound, tip="Unmute · M", symbol="volume-x")
         self.sound.hide()
         self.player = QMediaPlayer(self)
         self.output = QAudioOutput(self)
@@ -302,7 +312,22 @@ class Studio(QWidget):
         self.audio_ready = False
         self.seek.sliderPressed.connect(self.player.pause)
         self.seek.sliderReleased.connect(self.sync_audio)
-        row(transport, self.rewind, self.play, self.sound, self.seek, self.timer_label)
+        self.volume = QSlider(Qt.Horizontal)
+        self.volume.setRange(0, 100)
+        self.volume.setFixedWidth(84)
+        self.volume.setValue(self.prefs.value("volume", 80, type=int))
+        self.output.setVolume(self.volume.value() / 100)
+        self.volume.valueChanged.connect(self.change_volume)
+        self.volume.hide()
+        row(
+            transport,
+            self.rewind,
+            self.play,
+            self.sound,
+            self.volume,
+            self.seek,
+            self.timer_label,
+        )
         canvas.addWidget(self.transport)
         self.side = QFrame()
         self.side.setFixedWidth(280)
@@ -313,9 +338,9 @@ class Studio(QWidget):
         side.setSpacing(8)
         row(
             side,
-            label("Настройки", "heading"),
+            label("Settings", "heading"),
             None,
-            button("", self.reset, tip="Сбросить настройки", symbol="rotate-ccw"),
+            button("", self.reset, tip="Reset settings", symbol="rotate-ccw"),
         )
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
@@ -326,9 +351,9 @@ class Studio(QWidget):
         controls = QVBoxLayout(wrap)
         controls.setContentsMargins(0, 8, 4, 0)
         controls.setSpacing(8)
-        controls.addWidget(label("Символы", "section"))
+        controls.addWidget(label("Characters", "section"))
         self.ramp = QComboBox()
-        self.ramp.addItems(list(PRESETS) + ["Свой набор…"])
+        self.ramp.addItems(list(PRESETS) + ["Custom…"])
         self.ramp.setMaxVisibleItems(12)
         for i, chars in enumerate(RAMPS):
             self.ramp.setItemData(i, chars, Qt.ToolTipRole)
@@ -361,10 +386,10 @@ class Studio(QWidget):
             controls.addWidget(bar)
             self.sliders.append(bar)
 
-        slider("Столбцы", 44, 280)
+        slider("Columns", 44, 280)
         controls.addSpacing(16)
         self.color_label = label("", "muted")
-        row(controls, label("Цвет", "section"), None, self.color_label)
+        row(controls, label("Color", "section"), None, self.color_label)
         self.swatches = []
         chips = row(controls)
         for i, c in enumerate(COLORS):
@@ -372,7 +397,7 @@ class Studio(QWidget):
                 "RGB" if not i else "●",
                 lambda checked=False, n=i: self.palette_set(n),
                 "chip",
-                ["Оригинал", "Белый", "Лайм", "Ирис", "Янтарь"][i],
+                ["Original", "White", "Lime", "Iris", "Amber"][i],
             )
             b.setFixedSize(40, 32)
             b.setCheckable(True)
@@ -380,41 +405,50 @@ class Studio(QWidget):
                 b.setStyleSheet("color:" + QColor(*c).name() + ";font-size:20px;")
             chips.addWidget(b)
             self.swatches.append(b)
-        slider("Контраст", 20, 240)
-        slider("Яркость", -100, 100)
-        slider("Усиление цвета", 0, 120)
-        self.inv = button("Инверсия", self.refresh, "toggle")
+        slider("Contrast", 20, 240)
+        slider("Brightness", -100, 100)
+        slider("Color boost", 0, 120)
+        self.inv = button("Invert", self.refresh, "toggle")
         self.inv.setCheckable(True)
         controls.addWidget(self.inv)
         controls.addSpacing(16)
-        controls.addWidget(label("Движение", "section"))
+        controls.addWidget(label("Motion", "section"))
         self.motion = QComboBox()
-        self.motion.addItems(["Без эффекта", "Световая волна", "Искажение", "Пульс"])
+        self.motion.addItems(["None", "Light wave", "Distortion", "Pulse"])
         controls.addWidget(self.motion)
+        controls.addSpacing(16)
+        self.language = QComboBox()
+        self.language.addItems(["English", "Русский"])
+        self.language.setCurrentIndex(int(self.prefs.value("language", "en") == "ru"))
+        row(controls, label("Language", "section"), None, self.language)
+        self.language.currentIndexChanged.connect(self.translate_ui)
         controls.addStretch()
         self.foot, bottom = bar(36, "footer")
-        self.status = label("Демонстрация", "muted")
+        self.status = label("Demo", "muted")
         self.status.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         hints = row(
             bottom,
             self.status,
             label("Space", "key"),
-            label("Пауза", "muted"),
+            label("Pause", "muted"),
             label("F", "key"),
-            label("На весь экран", "muted"),
+            label("Full screen", "muted"),
             label("Esc", "key"),
-            label("Назад", "muted"),
+            label("Back", "muted"),
         )
         hints.setStretch(0, 1)
         outer.addWidget(self.foot)
         self.reset()
+        self.translate_ui()
         self.update_scale()
         for key, fn in [
             ("Space", self.toggle),
             ("M", self.toggle_sound),
+            ("Up", lambda: self.adjust_volume(5)),
+            ("Down", lambda: self.adjust_volume(-5)),
             ("Ctrl+0", self.stage.reset_zoom),
             ("F11", self.zen),
-            ("Ctrl+G", self.giphy),
+            ("Ctrl+G", self.open_link),
             ("F", self.zen),
             ("Esc", self.escape),
             ("Ctrl+O", self.pick),
@@ -426,6 +460,63 @@ class Studio(QWidget):
         self.timer.timeout.connect(self.tick)
         self.timer.start(12)
 
+    def text(self, key):
+        return RU.get(key, key) if self.language.currentIndex() else key
+
+    def translate_ui(self):
+        self.prefs.setValue("language", "ru" if self.language.currentIndex() else "en")
+        for w in self.findChildren(QLabel) + self.findChildren(QPushButton):
+            if w.property("caption") and w not in (self.title, self.status):
+                w.setText(self.text(w.property("caption")))
+            if w.property("hint"):
+                w.setToolTip(self.text(w.property("hint")))
+                w.setAccessibleName(w.text() or w.toolTip())
+        for box, choices in (
+            (self.ramp, [*PRESETS, "Custom…"]),
+            (self.motion, ["None", "Light wave", "Distortion", "Pulse"]),
+        ):
+            for i, key in enumerate(choices):
+                box.setItemText(i, self.text(key))
+        if self.src.path is None:
+            self.title.setText(self.text("Torus knot"))
+            self.status.setText(self.text("Demo"))
+        else:
+            self.status.setText(f"{self.src.size[0]} × {self.src.size[1]}")
+        self.palette_set(self.palette)
+        self.update_audio_labels()
+        self.play.setToolTip(
+            self.text("Pause" if self.playing else "Play") + " · Space"
+        )
+        self.window_mode.setToolTip(
+            self.text(
+                "Windowed mode"
+                if self.isFullScreen() or not self.isVisible()
+                else "Maximize editor"
+            )
+        )
+
+    def adjust_volume(self, step):
+        if not self.volume.isHidden():
+            self.volume.setValue(self.volume.value() + step)
+
+    def update_audio_labels(self):
+        tip = self.text("Mute · M" if self.sound_on else "Unmute · M")
+        self.sound.setToolTip(tip)
+        self.sound.setAccessibleName(tip)
+        self.volume.setAccessibleName(self.text("Volume"))
+        self.volume.setToolTip(f"{self.text('Volume')} · {self.volume.value()}%")
+
+    def change_volume(self, value):
+        self.prefs.setValue("volume", value)
+        self.output.setVolume(value / 100)
+        if value and not self.sound_on:
+            self.toggle_sound()
+        elif not value and self.sound_on:
+            self.set_sound(False)
+        self.update_audio_labels()
+        if self.stage.immersive:
+            self.stage.show_notice(self.volume.toolTip())
+
     def reset(self):
         for bar, v in zip(self.sliders, [144, 115, 0, 38]):
             bar.setValue(v)
@@ -436,7 +527,7 @@ class Studio(QWidget):
 
     def palette_set(self, i):
         self.palette = i
-        self.color_label.setText(["Оригинал", "Белый", "Лайм", "Ирис", "Янтарь"][i])
+        self.color_label.setText(self.swatches[i].toolTip())
         for j, b in enumerate(self.swatches):
             b.setChecked(i == j)
 
@@ -480,11 +571,11 @@ class Studio(QWidget):
             self.showNormal()
             self.resize(1100, 720)
             self.window_mode.setIcon(icon("maximize"))
-            self.window_mode.setToolTip("Развернуть редактор")
+            self.window_mode.setToolTip(self.text("Maximize editor"))
         else:
             self.showFullScreen()
             self.window_mode.setIcon(icon("minimize"))
-            self.window_mode.setToolTip("Оконный режим")
+            self.window_mode.setToolTip(self.text("Windowed mode"))
 
     def zen(self):
         entering = not self.stage.immersive
@@ -511,20 +602,21 @@ class Studio(QWidget):
     def set_sound(self, enabled):
         self.sound_on = enabled
         self.sound.setIcon(icon("volume-2" if enabled else "volume-x"))
-        tip = "Выключить звук · M" if enabled else "Включить звук · M"
-        self.sound.setToolTip(tip)
-        self.sound.setAccessibleName(tip)
+        self.update_audio_labels()
         if not enabled:
             self.player.pause()
 
     def toggle_sound(self):
         if self.sound.isHidden():
             if self.stage.immersive:
-                self.stage.show_notice("Нет аудиодорожки")
+                self.stage.show_notice(self.text("No audio track"))
+            return
+        if not self.sound_on and not self.volume.value():
+            self.volume.setValue(50)
             return
         self.set_sound(not self.sound_on)
         if self.stage.immersive:
-            self.stage.show_notice("Звук включён" if self.sound_on else "Звук выключен")
+            self.stage.show_notice(self.text("Sound on" if self.sound_on else "Muted"))
         if self.sound_on and self.player.error() != QMediaPlayer.NoError:
             self.player.setSource(QUrl())
         if self.sound_on and self.player.source().isEmpty():
@@ -535,7 +627,7 @@ class Studio(QWidget):
     def audio_failed(self, *args):
         self.set_sound(False)
         self.audio_ready = False
-        self.status.setText("Не удалось воспроизвести звук")
+        self.status.setText(self.text("Could not play audio"))
         if self.stage.immersive:
             self.stage.show_notice(self.status.text())
 
@@ -563,7 +655,9 @@ class Studio(QWidget):
         self.playing = not self.playing
         self.sync_audio()
         self.play.setIcon(icon("pause" if self.playing else "play"))
-        self.play.setToolTip("Пауза" if self.playing else "Воспроизвести")
+        self.play.setToolTip(
+            self.text("Pause" if self.playing else "Play") + " · Space"
+        )
 
     def scrub(self, n):
         self.position = min(
@@ -587,7 +681,7 @@ class Studio(QWidget):
                 try:
                     callback(future.result())
                 except Exception as e:
-                    QMessageBox.warning(self, "ASCII-IT", str(e)[:400])
+                    QMessageBox.warning(self, "ASCII-IT", self.text(str(e))[:400])
                 self.sync_audio()
             return
         if self.playing and not self.seek.isSliderDown():
@@ -605,7 +699,7 @@ class Studio(QWidget):
             except Exception as e:
                 if self.playing:
                     self.toggle()
-                self.status.setText("Ошибка  /  " + str(e)[:65])
+                self.status.setText(self.text("Error") + " · " + self.text(str(e))[:65])
                 return
         if not self.seek.isSliderDown():
             self.seek.blockSignals(True)
@@ -628,7 +722,9 @@ class Studio(QWidget):
         if self.pending:
             return
         self.player.pause()
-        dialog = QProgressDialog(title, "Отмена", 0, 100 if export else 0, self)
+        dialog = QProgressDialog(
+            title, self.text("Cancel"), 0, 100 if export else 0, self
+        )
         dialog.setWindowModality(Qt.WindowModal)
         dialog.setMinimumWidth(360)
         dialog.setAutoClose(False)
@@ -643,9 +739,12 @@ class Studio(QWidget):
     def pick(self):
         path, _ = QFileDialog.getOpenFileName(
             self,
-            "Открыть файл",
+            self.text("Open file"),
             "",
-            "Медиа (*.gif *.jpg *.jpeg *.png *.webp *.bmp *.tiff *.mp4 *.mkv *.webm *.mov *.avi *.m4v);;Все файлы (*)",
+            self.text("Media")
+            + " (*.gif *.jpg *.jpeg *.png *.webp *.bmp *.tiff *.mp4 *.mkv *.webm *.mov *.avi *.m4v);;"
+            + self.text("All files")
+            + " (*)",
         )
         if path:
             self.load(Path(path))
@@ -658,12 +757,11 @@ class Studio(QWidget):
             self.audio_ready = False
             self.player.setSource(QUrl())
             self.sound.setVisible(bool(source.video and source.meta.get("audio_codec")))
+            self.volume.setVisible(not self.sound.isHidden())
             self.stage.reset_zoom()
             self.src = source
             self.position = 0
-            self.title.setText(
-                path.title if isinstance(path, Gif) else source.path.name
-            )
+            self.title.setText(source.path.name)
             self.status.setText(str(source.size[0]) + " × " + str(source.size[1]))
             self.compare.setChecked(False)
             if not self.playing:
@@ -671,9 +769,9 @@ class Studio(QWidget):
             self.refresh()
 
         self.run_job(
-            "Открываю…",
+            self.text("Opening…"),
             lambda: Source(
-                download(path, self.temp.name) if isinstance(path, (str, Gif)) else path
+                download(path, self.temp.name) if isinstance(path, str) else path
             ),
             opened,
         )
@@ -683,18 +781,49 @@ class Studio(QWidget):
         if looks_like_link(text):
             self.load(text)
 
-    def giphy(self):
-        self.player.pause()
-        dialog = Gallery(self)
-        self.timer.stop()
-        try:
-            if dialog.exec() and dialog.selection:
-                self.load(dialog.selection)
-        finally:
-            dialog.deleteLater()
-            self.clock = time.monotonic()
-            self.timer.start()
-            self.sync_audio()
+    def open_link(self):
+        dialog = QDialog(self)
+        dialog.setWindowTitle(self.text("Open link"))
+        dialog.setMinimumWidth(440)
+        layout = QVBoxLayout(dialog)
+        layout.setContentsMargins(20, 20, 20, 20)
+        layout.setSpacing(12)
+        edit = QLineEdit()
+        edit.setPlaceholderText(self.text("GIPHY or Tenor URL"))
+        link = QApplication.clipboard().text().strip()
+        if looks_like_link(link):
+            edit.setText(link)
+            edit.selectAll()
+        layout.addWidget(edit)
+        submit = button(self.text("Open"), dialog.accept, "primary")
+        submit.setDefault(True)
+        row(layout, None, button(self.text("Cancel"), dialog.reject), submit)
+        if dialog.exec() and edit.text().strip():
+            self.load(edit.text().strip())
+        dialog.deleteLater()
+
+    def audio_choice(self):
+        dialog = QDialog(self)
+        dialog.setWindowTitle(self.text("Export MP4"))
+        layout = QVBoxLayout(dialog)
+        layout.setContentsMargins(20, 20, 20, 20)
+        layout.setSpacing(16)
+        check = QCheckBox(self.text("Keep original audio"))
+        check.setChecked(True)
+        layout.addWidget(check)
+        description = label(
+            self.text("Preview volume and mute do not affect the exported audio."),
+            "muted",
+        )
+        description.setWordWrap(True)
+        description.setFixedWidth(360)
+        layout.addWidget(description)
+        submit = button(self.text("Export"), dialog.accept, "primary")
+        submit.setDefault(True)
+        row(layout, None, button(self.text("Cancel"), dialog.reject), submit)
+        choice = check.isChecked() if dialog.exec() else None
+        dialog.deleteLater()
+        return choice
 
     def dragEnterEvent(self, e):
         if e.mimeData().hasUrls():
@@ -709,7 +838,7 @@ class Studio(QWidget):
     def export(self):
         formats = ["MP4 (*.mp4)", "GIF (*.gif)", "PNG (*.png)", "TXT (*.txt)"]
         dest, kind = QFileDialog.getSaveFileName(
-            self, "Экспорт", "ASCII-IT", ";;".join(formats)
+            self, self.text("Export"), "ASCII-IT", ";;".join(formats)
         )
         if not dest:
             return
@@ -718,13 +847,24 @@ class Studio(QWidget):
             path = Path(dest + [".mp4", ".gif", ".png", ".txt"][formats.index(kind)])
             if (
                 path.exists()
-                and QMessageBox.question(self, "Экспорт", "Заменить файл?")
+                and QMessageBox.question(
+                    self, self.text("Export"), self.text("Replace file?")
+                )
                 != QMessageBox.Yes
             ):
                 return
         if self.src.path and path.resolve() == self.src.path.resolve():
-            QMessageBox.warning(self, "Экспорт", "Выберите другое имя для результата.")
+            QMessageBox.warning(
+                self,
+                self.text("Export"),
+                self.text("Choose a different output filename."),
+            )
             return
+        include_audio = False
+        if path.suffix.lower() == ".mp4" and not self.sound.isHidden():
+            include_audio = self.audio_choice()
+            if include_audio is None:
+                return
         settings, t, source = self.settings(), self.position, self.src.path
 
         def report(n):
@@ -733,12 +873,14 @@ class Studio(QWidget):
 
         def done(_):
             self.status.setText(
-                "Отменено" if self.cancelled else "Сохранено · " + path.name[:28]
+                self.text("Cancelled")
+                if self.cancelled
+                else self.text("Saved") + " · " + path.name[:28]
             )
 
         self.run_job(
-            "Экспорт  /  " + path.name,
-            lambda: save(path, source, settings, t, report),
+            self.text("Export") + " · " + path.name,
+            lambda: save(path, source, settings, t, report, include_audio),
             done,
             True,
         )

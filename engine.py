@@ -9,26 +9,26 @@ from PIL import Image, ImageDraw, ImageFont, ImageOps, UnidentifiedImageError
 
 ASSETS = Path(__file__).parent / "assets"
 PRESETS = {
-    "Классика": " .:-=+*({#%@",
-    "Типографика": " .'~:/!+<>xX$#@",
-    "Двоичный код": " .:01",
-    "Блоки": " .░▒▓█",
-    "Печатная машинка": " .,:;!i1tfLCG08@",
-    "Гравюра": " .-/|+X#%M",
-    "Штриховка": " .:/\\|xX#",
-    "Точки": " .:;oO08@",
-    "Скобки": " .()[]{}<>#",
-    "Контур": " ._-~=+*#",
-    "Цифры": " .1724356908",
-    "Шестнадцатеричный": " .1F7ACEB08",
-    "Матрица": " .:iI17TXZNM",
-    "Терминал": " .-+=>|/\\*$@",
-    "Волны": " .~-=+*%&@",
-    "Вертикали": " .!|ilITMH",
-    "Пиксели": " ▏▎▍▌▋▊▉█",
-    "Ступени": " ▁▂▃▄▅▆▇█",
-    "Плотный текст": " .'-,_~:;!+=ixtnuvzXLO0Q8%B#@",
-    "Два тона": " @",
+    "Classic": " .:-=+*({#%@",
+    "Typography": " .'~:/!+<>xX$#@",
+    "Binary": " .:01",
+    "Blocks": " .░▒▓█",
+    "Typewriter": " .,:;!i1tfLCG08@",
+    "Engraving": " .-/|+X#%M",
+    "Hatching": " .:/\\|xX#",
+    "Dots": " .:;oO08@",
+    "Brackets": " .()[]{}<>#",
+    "Outline": " ._-~=+*#",
+    "Digits": " .1724356908",
+    "Hexadecimal": " .1F7ACEB08",
+    "Matrix": " .:iI17TXZNM",
+    "Terminal": " .-+=>|/\\*$@",
+    "Waves": " .~-=+*%&@",
+    "Verticals": " .!|ilITMH",
+    "Pixels": " ▏▎▍▌▋▊▉█",
+    "Steps": " ▁▂▃▄▅▆▇█",
+    "Dense text": " .'-,_~:;!+=ixtnuvzXLO0Q8%B#@",
+    "Two tones": " @",
 }
 RAMPS = list(PRESETS.values())
 BG = (7, 8, 10)
@@ -166,7 +166,7 @@ class Source:
             self.duration = self.meta["duration"]
             self.size = self.meta["source_size"]
             if not 0 < self.duration < 86400:
-                raise ValueError("Не удалось определить длительность")
+                raise ValueError("Unable to determine duration")
         else:
             self.size = self.pic.size
             self.times = []
@@ -183,7 +183,7 @@ class Source:
                 self.pic = ImageOps.exif_transpose(self.pic)
                 self.size = self.pic.size
         if not 0.2 <= self.size[0] / self.size[1] <= 8:
-            raise ValueError("Поддерживаются пропорции от 1:5 до 8:1")
+            raise ValueError("Supported aspect ratios range from 1:5 to 8:1")
 
     def start_video(self, t):
         self.close()
@@ -232,7 +232,7 @@ class Source:
             if data is None:
                 if hasattr(self, "last"):
                     break
-                raise ValueError("Нет кадров")
+                raise ValueError("No frames")
             self.last = Image.frombytes("RGB", self.meta["size"], data)
             self.index += 1
         return self.last

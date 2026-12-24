@@ -5,7 +5,7 @@ from pathlib import Path
 from engine import FPS, Source, ff, render
 
 
-def save(path, media, settings, time, progress):
+def save(path, media, settings, time, progress, include_audio=False):
     ext = path.suffix.lower()
     src = Source(media)
     proc = None
@@ -19,6 +19,28 @@ def save(path, media, settings, time, progress):
         elif ext == ".png":
             render(src.frame(time), time, settings).save(tmp)
         else:
+            audio = []
+            if (
+                ext == ".mp4"
+                and include_audio
+                and src.video
+                and src.meta.get("audio_codec")
+            ):
+                # Input 0 is rendered RGB, input 1 supplies only the original audio.
+                audio = [
+                    "-protocol_whitelist",
+                    "file,pipe",
+                    "-i",
+                    str(media),
+                    "-map",
+                    "0:v:0",
+                    "-map",
+                    "1:a:0",
+                ]
+                if src.meta["audio_codec"] in {"aac", "alac", "mp3", "ac3", "eac3"}:
+                    audio += ["-c:a", "copy"]
+                else:
+                    audio += ["-c:a", "aac", "-b:a", "192k"]
             fps = 20 if ext == ".gif" else FPS
             count = max(1, round(src.duration * fps))
             for i in range(count):
@@ -64,6 +86,7 @@ def save(path, media, settings, time, progress):
                             str(fps),
                             "-i",
                             "-",
+                            *audio,
                             *codec,
                             str(tmp),
                         ],
@@ -73,7 +96,7 @@ def save(path, media, settings, time, progress):
                 proc.stdin.write(frame.tobytes())
             proc.stdin.close()
             if proc.wait():
-                raise RuntimeError("Ошибка FFmpeg")
+                raise RuntimeError("FFmpeg export failed")
         src.close()
         tmp.replace(path)
         progress(100)

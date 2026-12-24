@@ -5,7 +5,7 @@ from pathlib import Path
 from PIL import Image
 
 from engine import RAMPS, Source, render
-from giphy import media_url
+from links import media_url
 from output import save
 
 opts = (100, 110, 0, 0, RAMPS[0], False, 1, 25)
