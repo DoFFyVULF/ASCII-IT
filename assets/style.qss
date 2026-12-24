@@ -1,0 +1,27 @@
+* { color:#eeeef5; font: 13px "JetBrains Mono"; outline:none; }
+QWidget#root,QDialog,QMessageBox {background:#0d0e12;}
+QFrame#panel {background:#14151b;border:1px solid #282a32;border-radius:12px;}
+QLabel {background:transparent;}
+QLabel#muted {color:#9596a6;font-size:12px;}
+QLabel#section {color:#9e9fad;font-size:12px;}
+QLabel#green {color:#c1fc6b;}
+QPushButton,QComboBox,QLineEdit {background:#202129;border:1px solid #34353e;border-radius:7px;padding:8px 14px;min-height:18px;}
+QPushButton:hover,QComboBox:hover {background:#2c2d37;border-color:#626373;}
+QPushButton:checked {color:#c1fc6b;background:#28311f;border-color:#6b8844;}
+QPushButton#primary {background:#c1fc6b;color:#101407;border:none;padding:10px 20px;}
+QPushButton#primary:hover {background:#d6ff98;}
+QPushButton#flat {border:0;background:transparent;color:#aaaab6;padding:6px;}
+QPushButton#flat:hover {color:#c1fc6b;background:#22232b;}
+QComboBox::drop-down {width:24px;border:0;}
+QComboBox QAbstractItemView {background:#22232b;selection-background-color:#444453;}
+QSlider::groove:horizontal {height:4px;background:#373943;border-radius:2px;}
+QSlider::sub-page:horizontal {background:#b8ef68;border-radius:2px;}
+QSlider::handle:horizontal {width:12px;margin:-4px 0;background:#c1fc6b;border-radius:6px;}
+QScrollArea,QScrollArea>QWidget>QWidget {background:transparent;border:none;}
+QScrollBar:vertical {background:transparent;width:5px;}
+QScrollBar::handle:vertical {background:#34353e;}
+QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical {height:0;}
+QProgressBar {background:#292a30;text-align:center;}
+QProgressBar::chunk {background:#596e39;}
+QToolTip {color:white;background:#202129;}
+QComboBox::down-arrow {image:url("ARROW_PATH");width:12px;height:7px;}
